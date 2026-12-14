@@ -4,14 +4,12 @@ from dateparser.search import search_dates  # type: ignore[import-untyped]
 from fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from memlord.auth import MCPUserDep
 from memlord.dao import MemoryDao
 from memlord.dao.workspace import WorkspaceDao
 from memlord.db import MCPSessionDep
-from memlord.models import Memory
 from memlord.schemas import MemoryType
 from memlord.schemas.tools import RecallPage, RecallResult
 from memlord.search import hybrid_search
@@ -89,10 +87,9 @@ async def recall_memory(
         return RecallPage()
 
     ids = [r.id for r in results]
-    tags_map = await MemoryDao(s, uid).fetch_tags(ids)
-
-    rows = await s.execute(select(Memory.id, Memory.created_at).where(Memory.id.in_(ids)))
-    created_map = {row.id: row.created_at for row in rows.fetchall()}
+    dao = MemoryDao(s, uid)
+    tags_map = await dao.fetch_tags(ids)
+    audit_map = await dao.fetch_audit(ids)
 
     return RecallPage(
         items=[
@@ -100,8 +97,9 @@ async def recall_memory(
                 name=r.name,
                 memory_type=r.memory_type,
                 tags=tags_map.get(r.id, set()),
-                created_at=created_map[r.id],
+                created_at=audit_map[r.id].created_at,
                 workspace=r.workspace,
+                **audit_map[r.id].mcp_fields(),
             )
             for r in results
         ]

@@ -3,11 +3,12 @@ from datetime import UTC, datetime
 from pydantic import ConfigDict, Field, NaiveDatetime, field_serializer
 
 from ..base import Schema
+from ..memory_audit import CompactAuditFields
 from ..memory_type import MemoryType
 from ..pagination import Paginated
 
 
-class MemoryItem(Schema):
+class MemoryItem(CompactAuditFields):
     """Slim memory record returned by MCP list/search tools (no id, no content)."""
 
     model_config = ConfigDict(extra="ignore")
@@ -38,6 +39,9 @@ class MemoryDetail(Schema):
     metadata: dict = Field(default_factory=dict)
     tags: set[str]
     created_at: NaiveDatetime
+    created_by: str | None = None
+    updated_at: NaiveDatetime | None = None
+    updated_by: str | None = None
     expires_at: NaiveDatetime | None = None
     workspace: str | None = None
 
@@ -45,7 +49,7 @@ class MemoryDetail(Schema):
     def serialize_created_at(self, v: datetime) -> str:
         return v.replace(tzinfo=UTC).isoformat()
 
-    @field_serializer("expires_at")
+    @field_serializer("expires_at", "updated_at")
     def serialize_expires_at(self, v: datetime | None) -> str | None:
         return v.replace(tzinfo=UTC).isoformat() if v else None
 

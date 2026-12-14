@@ -55,6 +55,9 @@ async def get_memory(
         metadata=item.metadata,
         tags=item.tags,
         created_at=item.created_at,
+        created_by=item.created_by,
+        updated_at=item.updated_at,
+        updated_by=item.updated_by,
         expires_at=item.expires_at,
         workspace=ws_name,
     )

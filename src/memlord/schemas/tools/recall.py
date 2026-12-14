@@ -3,10 +3,11 @@ from datetime import UTC, datetime
 from pydantic import Field, NaiveDatetime, field_serializer
 
 from ..base import Schema
+from ..memory_audit import CompactAuditFields
 from ..memory_type import MemoryType
 
 
-class RecallResult(Schema):
+class RecallResult(CompactAuditFields):
     name: str
     memory_type: MemoryType | None
     tags: set[str]

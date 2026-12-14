@@ -62,6 +62,7 @@ async def retrieve_memory(
     ids = [r.id for r in results]
     tags_map = await dao.fetch_tags(ids)
     meta_map = await dao.fetch_metadata(ids)
+    audit_map = await dao.fetch_audit(ids)
 
     return [
         MemoryResult(
@@ -72,6 +73,7 @@ async def retrieve_memory(
             created_at=meta_map.get(r.id, ({}, utcnow()))[1],
             rrf_score=r.rrf_score,
             workspace=r.workspace,
+            **audit_map[r.id].mcp_fields(),
         )
         for r in results
     ]
