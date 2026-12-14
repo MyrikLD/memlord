@@ -14,6 +14,9 @@ class MemoryListItem(Schema):
     metadata: dict = Field(default_factory=dict)
     tags: set[str]
     created_at: NaiveDatetime
+    created_by: str | None = None
+    updated_at: NaiveDatetime | None = None
+    updated_by: str | None = None
     expires_at: NaiveDatetime | None = None
     workspace_id: int
 
@@ -21,6 +24,6 @@ class MemoryListItem(Schema):
     def serialize_created_at(self, v: datetime) -> str:
         return v.replace(tzinfo=UTC).isoformat()
 
-    @field_serializer("expires_at")
+    @field_serializer("expires_at", "updated_at")
     def serialize_expires_at(self, v: datetime | None) -> str | None:
         return v.replace(tzinfo=UTC).isoformat() if v else None

@@ -31,12 +31,15 @@ class MemoryItem(Schema):
     content: str
     memory_type: str | None
     created_at: NaiveDatetime
+    created_by: str | None = None
+    updated_at: NaiveDatetime | None = None
+    updated_by: str | None = None
     expires_at: NaiveDatetime | None = None
     workspace_id: int | None
     workspace_name: str | None
     tags: list[str]
 
-    @field_serializer("created_at", "expires_at")
+    @field_serializer("created_at", "updated_at", "expires_at")
     def _serialize_ts(self, v: datetime | None) -> str | None:
         return _iso_utc(v)
 
@@ -47,6 +50,9 @@ class MemoryDetail(Schema):
     content: str
     memory_type: str | None
     created_at: NaiveDatetime
+    created_by: str | None = None
+    updated_at: NaiveDatetime | None = None
+    updated_by: str | None = None
     expires_at: NaiveDatetime | None = None
     workspace_id: int | None
     workspace_name: str | None
@@ -54,7 +60,7 @@ class MemoryDetail(Schema):
     metadata: dict | None
     writable_workspaces: list[WorkspaceSimple]
 
-    @field_serializer("created_at", "expires_at")
+    @field_serializer("created_at", "updated_at", "expires_at")
     def _serialize_ts(self, v: datetime | None) -> str | None:
         return _iso_utc(v)
 

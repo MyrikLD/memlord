@@ -81,13 +81,16 @@ async def list_memories(
         )
 
     ids: list[int] = [row["id"] for row in rows]
-    tags_map = await MemoryDao(s, uid).fetch_tags(ids)
+    dao = MemoryDao(s, uid)
+    tags_map = await dao.fetch_tags(ids)
+    audit_map = await dao.fetch_audit(ids)
 
     return MemoryPage(
         items=[
             MemoryItem(
                 **row,
                 tags=tags_map.get(row["id"], set()),
+                **audit_map[row["id"]].mcp_fields(),
             )
             for row in rows
         ],

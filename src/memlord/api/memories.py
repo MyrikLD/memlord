@@ -81,7 +81,9 @@ async def list_memories(
         .all()
     )
     ids = [row["id"] for row in rows]
-    tags_map = await MemoryDao(s, user.id).fetch_tags(ids)
+    dao = MemoryDao(s, user.id)
+    tags_map = await dao.fetch_tags(ids)
+    audit_map = await dao.fetch_audit(ids)
     ws_display = {ws.id: ("Personal" if ws.is_personal else ws.name) for ws in workspaces}
 
     memories = [
@@ -91,6 +93,9 @@ async def list_memories(
             content=row["content"],
             memory_type=row["memory_type"],
             created_at=row["created_at"],
+            created_by=audit_map[row["id"]].created_by,
+            updated_at=audit_map[row["id"]].updated_at,
+            updated_by=audit_map[row["id"]].updated_by,
             expires_at=row["expires_at"],
             workspace_id=row["workspace_id"],
             workspace_name=ws_display.get(row["workspace_id"]) if row["workspace_id"] else None,
@@ -120,6 +125,9 @@ def _build_detail(memory: MemoryListItem, workspaces: list[WorkspaceInfo]) -> Me
         content=memory.content,
         memory_type=memory.memory_type,
         created_at=memory.created_at,
+        created_by=memory.created_by,
+        updated_at=memory.updated_at,
+        updated_by=memory.updated_by,
         expires_at=memory.expires_at,
         workspace_id=memory.workspace_id,
         workspace_name=ws_map.get(memory.workspace_id) if memory.workspace_id else None,

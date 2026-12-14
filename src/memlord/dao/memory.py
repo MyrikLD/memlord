@@ -12,12 +12,17 @@ from memlord.config import settings
 from memlord.dao.workspace import WorkspaceDao
 from memlord.embeddings import embed
 from memlord.filters import not_expired
-from memlord.models import Memory, MemoryTag, Tag
+from memlord.models import Memory, MemoryTag, Tag, User
 from memlord.models.workspace import Workspace
-from memlord.schemas import MemoryListItem, MemoryType
+from memlord.schemas import MemoryAudit, MemoryListItem, MemoryType
 from memlord.utils.dt import as_naive_utc, utcnow
 
 _UNSET: Any = object()
+
+
+def _user_label(user: Any) -> sa.ColumnElement[str]:
+    """Display name for a user, falling back to email when no name is set."""
+    return sa.func.coalesce(sa.func.nullif(user.display_name, ""), user.email)
 
 
 def _embed_text(content: str, tags: set[str]) -> str:
@@ -179,7 +184,9 @@ class MemoryDao:
         if memory_id is None:
             raise ValueError(f"Memory with id={id} not found")
 
-        values: dict = {}
+        # Every successful update (including a tags-only change, which otherwise
+        # touches only memory_tags) records who changed the memory and when.
+        values: dict = {"updated_at": utcnow(), "updated_by": self._uid}
         if memory_type is not _UNSET:
             values["memory_type"] = MemoryType(memory_type)
         if metadata is not _UNSET:
@@ -202,14 +209,9 @@ class MemoryDao:
                 values["content"] = content
             values["embedding"] = await embed(_embed_text(new_content, new_tags))
 
-        if values:
-            final_name: str = await self._s.scalar(  # type: ignore[assignment]
-                update(Memory).where(Memory.id == memory_id).values(**values).returning(Memory.name)
-            )
-        else:
-            final_name = await self._s.scalar(  # type: ignore[assignment]
-                select(Memory.name).where(Memory.id == memory_id)
-            )
+        final_name: str = await self._s.scalar(  # type: ignore[assignment]
+            update(Memory).where(Memory.id == memory_id).values(**values).returning(Memory.name)
+        )
 
         if tags is not _UNSET:
             await self._replace_tags(memory_id, tags)
@@ -252,16 +254,26 @@ class MemoryDao:
         # Direct addressing (by id/name) intentionally skips the not_expired()
         # filter: expired memories stay reachable for review, expiry extension
         # and deletion (e.g. the /dream flow), while search/list stay filtered.
-        q = select(
-            Memory.id,
-            Memory.name,
-            Memory.content,
-            Memory.memory_type,
-            Memory.extra_data.label("metadata"),
-            Memory.created_at,
-            Memory.expires_at,
-            Memory.workspace_id,
-        ).where(Memory.workspace_id == workspace_id)
+        creator = aliased(User)
+        updater = aliased(User)
+        q = (
+            select(
+                Memory.id,
+                Memory.name,
+                Memory.content,
+                Memory.memory_type,
+                Memory.extra_data.label("metadata"),
+                Memory.created_at,
+                _user_label(creator).label("created_by"),
+                Memory.updated_at,
+                _user_label(updater).label("updated_by"),
+                Memory.expires_at,
+                Memory.workspace_id,
+            )
+            .outerjoin(creator, creator.id == Memory.created_by)
+            .outerjoin(updater, updater.id == Memory.updated_by)
+            .where(Memory.workspace_id == workspace_id)
+        )
         if id is not None:
             q = q.where(Memory.id == id)
         if name is not None:
@@ -306,7 +318,9 @@ class MemoryDao:
             )
 
         await self._s.execute(
-            update(Memory).where(Memory.id == id).values(workspace_id=to_workspace_id)
+            update(Memory)
+            .where(Memory.id == id)
+            .values(workspace_id=to_workspace_id, updated_at=utcnow(), updated_by=self._uid)
         )
 
     async def fetch_tags(self, memory_ids: list[int]) -> dict[int, set[str]]:
@@ -319,6 +333,28 @@ class MemoryDao:
         for mid, name in rows.fetchall():
             result[mid].add(name)
         return result
+
+    async def fetch_audit(self, memory_ids: list[int]) -> dict[int, MemoryAudit]:
+        """Creation/update timestamps and author names for each memory id."""
+        if not memory_ids:
+            return {}
+        creator = aliased(User)
+        updater = aliased(User)
+        rows = await self._s.execute(
+            select(
+                Memory.id,
+                Memory.created_at,
+                _user_label(creator).label("created_by"),
+                Memory.updated_at,
+                _user_label(updater).label("updated_by"),
+                Workspace.is_personal,
+            )
+            .join(Workspace, Workspace.id == Memory.workspace_id)
+            .outerjoin(creator, creator.id == Memory.created_by)
+            .outerjoin(updater, updater.id == Memory.updated_by)
+            .where(Memory.id.in_(memory_ids))
+        )
+        return {row["id"]: MemoryAudit(**row) for row in rows.mappings().all()}
 
     async def fetch_metadata(self, memory_ids: list[int]) -> dict[int, tuple[dict, datetime]]:
         rows = await self._s.execute(

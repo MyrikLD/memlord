@@ -787,6 +787,15 @@
         });
     }
 
+    // "<created> by X · updated <when> by Y" for a memory card; names only when known.
+    function fmtAudit(m) {
+        let s = fmtLocal(m.created_at) + (m.created_by ? " by " + m.created_by : "");
+        if (m.updated_at) {
+            s += " · updated " + fmtLocal(m.updated_at) + (m.updated_by ? " by " + m.updated_by : "");
+        }
+        return s;
+    }
+
     // Convert an ISO-8601 UTC timestamp into a local value for <input type="datetime-local">.
     function isoToLocalInput(iso) {
         if (!iso) return "";

@@ -57,6 +57,7 @@ src/memlord/
 ├── schemas/
 │   ├── __init__.py        # re-exports only
 │   ├── memory_type.py     # MemoryType StrEnum
+│   ├── memory_audit.py    # MemoryAudit, CompactAuditFields (created/updated by + at)
 │   ├── search.py          # SearchResult, MemoryResult
 │   ├── store.py           # StoreResult
 │   ├── recall.py          # RecallResult
@@ -150,10 +151,18 @@ running: `uv run python scripts/download_model.py` (source: HuggingFace `sentenc
 **memories** — main table: `id` (PK), `content` (TEXT), `created_by` (FK → `users.id`), `memory_type`, `metadata` (
 JSONB), `workspace_id` (FK → `workspaces.id` NOT NULL, ON DELETE CASCADE), `embedding` (`vector(384)` —
 pgvector), `search_vector` (`TSVECTOR GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED`), `created_at`,
+`updated_at` (nullable — `NULL` = never updated), `updated_by` (FK → `users.id`, nullable, ON DELETE SET NULL),
 `expires_at` (nullable — `NULL` = never expires; once past, the memory is hidden from all reads and purged via the
 profile "clean up expired" action)
 
 Unique constraint: `uq_memories_content_workspace (content, workspace_id)` — idempotency per workspace.
+
+Audit fields: `created_by` is set on insert. `updated_at` / `updated_by` are set by the application (not a trigger) on
+every `MemoryDao.update` — including a tags-only change, which otherwise touches only `memory_tags` — and on
+`MemoryDao.move`. `updated_by` uses `ON DELETE SET NULL` so deleting an account keeps memories it last edited;
+`created_by` still uses `ON DELETE CASCADE` (deleting an account deletes the memories it created, shared workspaces
+included). Read paths return author **names** (`display_name`, falling back to `email`), never user ids — see
+`MemoryDao.get` and `MemoryDao.fetch_audit`.
 
 Indexes: GIN on `search_vector`, HNSW on `embedding` (cosine ops, m=16, ef_construction=64).
 
@@ -221,6 +230,12 @@ composite PK; `role` (default `member`), `joined_at`
 All tools require authentication. `UserDep` resolves `user_id` from the access token via
 `client_id → oauth_clients.user_id`. `SessionDep` manages the transaction — commit on success, rollback on exception.
 
+**Audit fields in list/search results.** `retrieve_memory`, `recall_memory`, `list_memories` and `search_by_tag`
+return compact items, and every field repeats on every row of an agent's context. So their items carry `updated_at`
+only once the memory has been changed, and `created_by` / `updated_by` only for memories in shared workspaces (in a
+personal workspace the author is always the caller). Unset audit fields are omitted from the output rather than sent as
+`null` (`CompactAuditFields` in `schemas/memory_audit.py`). `get_memory` always returns all three.
+
 ### `store_memory`
 
 Save a memory entry.
@@ -261,8 +276,9 @@ Hybrid semantic + full-text search.
 
 **Logic:** fetch user's `workspace_ids` → `hybrid_search` (personal + workspaces) → enrich with tags and metadata.
 
-**Returns:** `list[MemoryResult]` — `name`, `memory_type`, `tags`, `metadata`, `created_at`, `rrf_score`, `workspace`
-(no `id`, no `content`; call `get_memory(name)` for full content).
+**Returns:** `list[MemoryResult]` — `name`, `memory_type`, `tags`, `metadata`, `created_at`, `rrf_score`, `workspace`,
+plus audit fields when set (`updated_at`, `created_by`, `updated_by`; see above) (no `id`, no `content`; call
+`get_memory(name)` for full content).
 
 ---
 
@@ -279,8 +295,8 @@ Time-based + semantic search in natural language.
 **Logic:** `dateparser.search_dates` extracts temporal expressions → `date_from`/`date_to` → `hybrid_search` with
 `similarity_threshold=0.0` and date filter. If no dates found — plain hybrid search.
 
-**Returns:** `RecallPage` — `items: list[RecallResult]` (`name`, `memory_type`, `tags`, `created_at`, `workspace`; no
-`id`, no `content`).
+**Returns:** `RecallPage` — `items: list[RecallResult]` (`name`, `memory_type`, `tags`, `created_at`, `workspace`, plus
+audit fields when set; no `id`, no `content`). The date filter still applies to `created_at`.
 
 ---
 
@@ -299,7 +315,8 @@ Update an existing memory identified by name. Only provided fields are changed.
 | `workspace`   | string   | ❌        | Disambiguate if name exists in multiple  |
 | `expires_at`  | datetime | ❌        | Set/extend UTC expiry (no effect unless provided) |
 
-**Logic:** resolve name (+ optional workspace) → access check → update fields → regenerate embedding if `content` changed.
+**Logic:** resolve name (+ optional workspace) → access check → update fields → regenerate embedding if `content` changed
+→ set `updated_at` / `updated_by` to now / the caller.
 Only an unexpired memory can be updated (an already-expired one reads as not-found until purged). The MCP tool can only
 set/extend expiry; clearing it (back to never-expires) is done via the web UI / REST `PUT` with an explicit `null`.
 
@@ -321,7 +338,8 @@ Paginated list with filtering.
 **Logic:** SELECT with LIMIT/OFFSET, access filter (personal + workspaces), sorted by `created_at DESC`.
 
 **Returns:** `MemoryPage` — `items: list[MemoryItem]`, `total`, `page`, `page_size`, `total_pages`. Each `MemoryItem`:
-`name`, `memory_type`, `metadata`, `tags`, `created_at`, `expires_at`, `workspace` (no `id`, no `content`).
+`name`, `memory_type`, `metadata`, `tags`, `created_at`, `expires_at`, `workspace`, plus audit fields when set (no `id`,
+no `content`).
 
 ---
 
@@ -336,7 +354,8 @@ Tag search with boolean logic.
 
 **Logic:** `AND` — all tags present; `OR` — at least one. Access filter applied.
 
-**Returns:** `MemoryPage` — `items: list[MemoryItem]` (`name`, `memory_type`, `metadata`, `tags`, `created_at`, `expires_at`, `workspace`).
+**Returns:** `MemoryPage` — `items: list[MemoryItem]` (`name`, `memory_type`, `metadata`, `tags`, `created_at`, `expires_at`, `workspace`,
+plus audit fields when set).
 
 ---
 
@@ -351,7 +370,8 @@ Fetch a single entry by name.
 
 **Logic:** resolve name (+ optional workspace) → access check (personal or in user's workspace).
 
-**Returns:** `MemoryDetail` — `name`, `content`, `memory_type`, `metadata`, `tags`, `created_at`, `expires_at`.
+**Returns:** `MemoryDetail` — `name`, `content`, `memory_type`, `metadata`, `tags`, `created_at`, `created_by`,
+`updated_at`, `updated_by`, `expires_at` (audit fields always present; `null` when unset).
 
 ---
 
@@ -439,9 +459,9 @@ authentication via session cookie (`get_current_user`).
 
 | Section    | Description                                                                                   |
 |------------|-----------------------------------------------------------------------------------------------|
-| List       | `GET /` — paginated list, filter by type, tag, workspace                                      |
-| Search     | `GET /search?q=...` — hybrid search (BM25 + vector)                                           |
-| View       | `GET /memory/{id}` — detail card: content, tags, metadata, workspace, date                    |
+| List       | `GET /` — paginated list, filter by type, tag, workspace; cards show created/updated by + at  |
+| Search     | `GET /search?q=...` — hybrid search (BM25 + vector); cards show created/updated by + at       |
+| View       | `GET /memory/{id}` — detail card: content, tags, metadata, workspace, created/updated by + at |
 | Edit       | `PUT /memory/{id}` — update content, memory_type, tags, metadata                              |
 | Move       | `POST /memory/{id}/move` — move memory to another workspace (write access required on target) |
 | Delete     | `DELETE /memory/{id}` — delete entry                                                          |
